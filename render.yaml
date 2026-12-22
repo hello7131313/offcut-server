@@ -1,0 +1,12 @@
+# Render reads this file and knows everything it needs. See README.md.
+services:
+  - type: web
+    name: offcut-hub
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0

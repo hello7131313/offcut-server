@@ -1,0 +1,12 @@
+{
+  "name": "offcut-hub",
+  "version": "2.1.0",
+  "description": "The meeting place for OFFCUT online: friends, parties, lobbies and match traffic. One file, no packages, nothing stored.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.mjs ws://127.0.0.1:8080"
+  },
+  "engines": { "node": ">=18" },
+  "private": true
+}
