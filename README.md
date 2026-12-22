@@ -24,7 +24,7 @@ What the free plan includes (December 2026): 750 hours and 5 GB of traffic a mon
 
 ## Change it, pause it, delete it
 
-- **Change it:** put a new file into the GitHub repository. Render notices and restarts the server with it. Whoever is playing at that moment is connected again by itself.
+- **Change it:** put a new file into the GitHub repository. If Render is connected with your GitHub account, it restarts the server with it by itself. If Render only knows the address of the public repository, open the server in the Render dashboard and press **Manual Deploy**, then **Deploy latest commit**. That took 20 seconds when it was measured. Whoever is playing at that moment is connected again by itself, in the same match.
 - **Pause or delete it:** in the Render dashboard open the server, then **Settings**. At the very bottom are **Suspend Web Service** and **Delete Web Service**. Without the server the game still finds friends on the same network.
 
 ## Try it on your own PC
