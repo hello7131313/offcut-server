@@ -599,6 +599,11 @@ const heavy = (p, re) => p.move.take() || (no(p, re, 'slow'), false);
 const polite = (p, re) => p.social.take() || (no(p, re, 'slow'), false);
 const say = {
   ping(p, m) {
+    /* how long an answer takes, measured by the game itself. Our own pings can't tell behind a web host: its front door answers them in no time */
+    if (typeof m.ms === 'number' && m.ms > 0 && p.line) {
+      p.line.ping = Math.min(999, Math.max(1, Math.round(m.ms)));
+      p.line.told = true;
+    }
     if (typeof m.c === 'number' && Number.isFinite(m.c)) tell(p, { t: 'pong', c: m.c, h: clock() });
   },
   bye(p) {
@@ -890,8 +895,13 @@ function settle() {
   for (const L of lobbies.values()) if (L.dirty && now - L.told > 0.06) show(L);
   for (const party of parties) if (party.dirty) showParty(party);
 }
+let ticked = 0;
 function tick() {
   const now = clock();
+  const slept = ticked ? now - ticked : 0;
+  ticked = now;
+  /* the server itself stood still for a while (free hosts do that). Nobody was silent then, we just weren't listening */
+  if (slept > 1) for (const l of lines) l.heard += slept;
   for (const l of lines) l.tick(now);
   for (const L of [...lobbies.values()]) {
     for (const s of seated(L)) {
@@ -959,6 +969,7 @@ class Line {
     this.born = this.heard = clock();
     this.pinged = 0;
     this.ping = 0;
+    this.told = false; /* the game says itself how far away it is */
     this.strikes = 0; /* nonsense so far; it wears off */
     this.words = new Bucket(20, 60);
     this.packets = new Bucket(500, 1000);
@@ -970,7 +981,7 @@ class Line {
     socket.on('data', (d) => this.data(d));
     socket.on('error', () => this.gone());
     socket.on('close', () => this.gone());
-    socket.on('end', () => this.gone());
+    socket.on('end', () => (this.open ? this.gone() : socket.end()));
   }
   send(message) {
     this.push(frame(1, Buffer.from(JSON.stringify(message), 'utf8')), false);
@@ -987,15 +998,15 @@ class Line {
     this.send({ t: 'bye', why });
     this.close(1008, why);
   }
-  close(code, why) {
+  close(code, why, answer = false) {
     if (!this.open) return;
     const body = Buffer.alloc(2 + Buffer.byteLength(why));
     body.writeUInt16BE(code, 0);
     body.write(why, 2);
     this.socket.write(frame(8, body));
-    this.gone(true);
+    this.gone(true, answer);
   }
-  gone(nicely) {
+  gone(nicely, now) {
     if (!this.open) return;
     this.open = false;
     this.chunks = [];
@@ -1005,8 +1016,10 @@ class Line {
     if (n > 0) addresses.set(this.address, n);
     else addresses.delete(this.address);
     if (nicely) {
-      this.socket.end();
-      setTimeout(() => this.socket.destroy(), 1000).unref();
+      /* who hangs up first waits a moment for the other goodbye. Without that some front doors swallow ours */
+      if (now) this.socket.end();
+      else setTimeout(() => this.socket.end(), 1500).unref();
+      setTimeout(() => this.socket.destroy(), 2500).unref();
     } else this.socket.destroy();
     const p = this.person;
     this.person = null;
@@ -1023,7 +1036,8 @@ class Line {
     this.strikes = Math.max(0, this.strikes - 0.25);
     if (!this.person && now - this.born > 10) return this.end('quiet');
     const busy = this.person && this.person.lobby && this.person.lobby.playing;
-    if (now - this.heard > (busy ? 8 : 25)) return this.gone();
+    /* a game says something every second or two, whatever it is doing. Whoever was only stuck hears why and is back in a moment; whoever is really gone won't mind */
+    if (now - this.heard > (busy ? 8 : 15)) return this.end('silent');
     if (now - this.pinged > (busy ? 2 : 8)) {
       this.pinged = now;
       const b = Buffer.alloc(8);
@@ -1033,7 +1047,6 @@ class Line {
   }
   data(d) {
     if (!this.open) return;
-    this.heard = clock();
     this.chunks.push(d);
     this.have += d.length;
     while (this.open && this.have >= this.need) {
@@ -1078,7 +1091,7 @@ class Line {
     return at + 4 + n;
   }
   take(op, body, fin) {
-    if (op === 8) return this.close(1000, '');
+    if (op === 8) return this.close(1000, '', true);
     if (op === 9) {
       if (this.words.take()) this.push(frame(10, body), true);
       else this.strike(3);
@@ -1087,10 +1100,12 @@ class Line {
     if (op === 10) {
       if (body.length === 8) {
         const sent = body.readDoubleBE(0);
-        if (sent === this.pinged) this.ping = Math.min(999, Math.max(1, Math.round((clock() - sent) * 1000)));
+        if (sent === this.pinged && !this.told) this.ping = Math.min(999, Math.max(1, Math.round((clock() - sent) * 1000)));
       }
       return;
     }
+    /* only real words count as a sign of life. Pings don't: a web host's front door answers them, even for somebody whose cable is out */
+    this.heard = clock();
     if (!fin || op === 0) {
       if (!this.parts) this.parts = { op, list: [], size: 0 };
       this.parts.list.push(body);
@@ -1178,12 +1193,15 @@ const server = http.createServer((req, res) => {
 });
 server.on('upgrade', (req, socket, early) => {
   const h = req.headers;
-  const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  const refuse = (status) => {
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    setTimeout(() => socket.destroy(), 1000).unref();
+  };
   socket.on('error', () => socket.destroy());
   const key = String(h['sec-websocket-key'] || '');
   if (String(h.upgrade).toLowerCase() !== 'websocket' || h['sec-websocket-version'] !== '13' || !/^[A-Za-z0-9+/]{22}==$/.test(key)) return refuse('400 Bad Request');
-  /* behind Render's front door the real address is the first one in this list */
-  const address = (env.RENDER && String(h['x-forwarded-for'] || '').split(',')[0].trim()) || socket.remoteAddress || '?';
+  /* behind Render's front door the real address is in one of these. The first one is written by the front door itself; into the list anybody can put what they like */
+  const address = (env.RENDER && String(h['cf-connecting-ip'] || h['x-forwarded-for'] || '').split(',')[0].trim()) || socket.remoteAddress || '?';
   if ((addresses.get(address) || 0) >= MAX_PER_ADDRESS || lines.size >= MAX_PEOPLE * 1.2) return refuse('503 Service Unavailable');
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);

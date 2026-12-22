@@ -1,6 +1,6 @@
 # How games and hubs talk (protocol 1)
 
-Two programs are a hub: `server.js` (Node, for the internet) and `Online/Hub.cs` (C#, runs inside the game so that anybody can host). They do the same, function by function, and `test.mjs` runs the same 29 tests against either. Change one, change all three, and raise the version when old games would misunderstand.
+Two programs are a hub: `server.js` (Node, for the internet) and `Online/Hub.cs` (C#, runs inside the game so that anybody can host). They do the same, function by function, and `test.mjs` runs the same 34 tests against either (two of them only mean something for the server). Change one, change all three, and raise the version when old games would misunderstand.
 
 The other end is `Online/OnlineLine.cs` (the line), `OnlineTalk.cs` (lobby and match) and `OnlineBook.cs` (friends).
 
@@ -8,7 +8,9 @@ The other end is `Online/OnlineLine.cs` (the line), `OnlineTalk.cs` (lobby and m
 
 - WebSocket (RFC 6455), any path. Text frames are JSON control messages with a field `t`, at most 32768 bytes. Binary frames are match traffic, at most 60002 bytes.
 - The first message is `hello`, within 10 seconds.
-- The hub pings (WebSocket ping) every 8 seconds, every 2 seconds in a match, and hangs up when nothing at all came back for 25 or 8 seconds.
+- A game says something at least every 2 seconds, also while it is busy loading: `ping` if there is nothing else. In the Windows game a timer of its own does that, so it also works while the picture stands still. (A browser version would need such a timer too: browsers stop a game whose tab is hidden.) When no message came for 15 seconds, in a match 8 seconds, the server says `bye silent` and hangs up. Whoever was only stuck calls again and gets the seat back.
+- WebSocket pings don't count as a sign of life. The front door of a web host answers them by itself, even for a player whose internet is gone. The hub still sends them, every 8 seconds and in a match every 2: on a direct line they measure the distance. (The hub inside the game has no front door. For that one an answered ping counts too, and it waits 25 or 8 seconds.)
+- After `bye` nothing more comes. The game hangs up at once, because a front door may keep the line open for another 10 seconds.
 - Before the hub hangs up on purpose it says `bye {why}`.
 - `GET /` is a small page for people, `GET /health` is `{ok, kind: "server" | "game", v, people, lobbies, hold, up}`.
 - The hub inside a game listens on 127.0.0.1 or not at all until the player hosts or invites. It only accepts browsers whose page comes from this PC or the same network.
@@ -39,7 +41,7 @@ Everything that arrives is checked field by field, on both ends. A missing or wr
 | t | fields | what happens |
 | --- | --- | --- |
 | hello | v, secret or hash, run, name, look, pack, level, show, busy, friends [ids], asked [letters or ids], blocked [ids], was? | see below |
-| ping | c | answered with `pong {c, h}`, h = the hub's clock |
+| ping | c, ms | answered with `pong {c, h}`, h = the hub's clock. c below 0: only a sign of life. ms (optional): how long an answer takes, as the game measured it; the others see it as this player's ping |
 | bye | | leaves everything at once, no seat is kept |
 | dress | name?, look?, pack?, level?, show?, busy? | `show: false`: friends see "away". `busy: true`: in the story, so ask before moving me anywhere |
 | host | rules | opens a lobby |
@@ -73,7 +75,7 @@ After `end` (with `rules.vote`), or when the host sends `ballot`, the hub offers
 | t | fields |
 | --- | --- |
 | welcome | v, id, code, name, hub (random per run of the hub), now (its clock), hold (seconds a seat waits) |
-| bye | why: version, secret, twice (same person from another copy), back (same copy, new line), full, quiet, bad, restart, closed |
+| bye | why: version, secret, twice (same person from another copy), back (same copy, new line), full, quiet (no hello), silent (nothing heard for too long), bad, restart, closed |
 | lobby | the whole lobby, after every change: you, echo, code, key, host, rules, playing, match, referee, go (hub time, 0 = no countdown), auto, shift, ballot, seats [{slot, id, name, look, pack, level, team, ready, vote, wins, gone, out, ping}]. ballot is missing or null when there is no vote, else `{end (hub time), won (-1 while it runs), opts [3 x {mode, map}]}` |
 | left | after `leave` |
 | out | why: kick, gone |

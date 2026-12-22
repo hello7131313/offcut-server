@@ -4,8 +4,11 @@
       node test.mjs ws://127.0.0.1:8080            everything
       node test.mjs ws://127.0.0.1:8080 party relay   only tests with these words in their name
 
-  Start the hub with HOLD=4 (server.js) or -hubhold 4 (the one inside the game) and it takes about 25 seconds;
-  with the normal 30 seconds a lost seat is kept, about a minute.
+  Start the hub with HOLD=4 (server.js) or -hubhold 4 (the one inside the game) and it takes about a minute;
+  with the normal 30 seconds a lost seat is kept, about two.
+
+  It sends in about a hundred pretend players. On a server on the internet it therefore only starts when nobody is there
+  (FORCE=1 does it anyway), and it keeps out of other people's lobbies.
 */
 import net from 'node:net';
 import tls from 'node:tls';
@@ -17,9 +20,11 @@ const url = new URL(process.argv[2] || 'ws://127.0.0.1:8080');
 const only = process.argv.slice(3).map((s) => s.toLowerCase());
 const secure = url.protocol === 'wss:';
 const port = +url.port || (secure ? 443 : 80);
+const here = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname); /* anywhere else real people may be playing */
 const LETTERS = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PATIENCE = Number(process.env.PATIENCE) || 1; /* on a very busy PC: 4 waits four times as long before it calls something broken */
+const FAR = secure || process.env.FAR ? 12000 : 0; /* behind the front door of a web host a broken line is noticed later: this much longer */
 const everybody = new Set();
 
 function check(ok, what, ...more) {
@@ -52,6 +57,7 @@ class Game {
     this.socket.on('error', () => {});
     this.socket.on('close', () => {
       this.closed = true;
+      clearInterval(this.beat);
       this.wake();
     });
     const key = crypto.randomBytes(16).toString('base64');
@@ -86,6 +92,10 @@ class Game {
     this.code = w.code;
     this.tail = w.code.split('#').pop();
     this.shift = w.now - performance.now() / 1000;
+    /* a sign of life every two seconds, like the real game */
+    clearInterval(this.beat);
+    this.beat = setInterval(() => this.mute || this.closed || this.say('ping', { c: -1 }), 2000);
+    this.beat.unref();
     return this;
   }
   take(d) {
@@ -106,16 +116,28 @@ class Game {
         at = 10;
       }
       if (b.length < at + n) return;
-      const op = b[0] & 15;
-      const body = Buffer.from(b.subarray(at, at + n));
+      let op = b[0] & 15;
+      let body = Buffer.from(b.subarray(at, at + n));
       this.buffer = b.subarray(at + n);
+      if (op < 8 && (!op || !(b[0] & 128))) {
+        /* a long message in pieces: front doors do that */
+        if (op) this.pieces = { op, list: [] };
+        this.pieces.list.push(body);
+        if (!(b[0] & 128)) continue;
+        op = this.pieces.op;
+        body = Buffer.concat(this.pieces.list);
+        this.pieces = null;
+      }
       if (op === 1) this.hear(JSON.parse(body.toString('utf8')));
       else if (op === 2) {
         this.data.push({ from: body[0], flags: body[1], body: body.subarray(2), at: performance.now() });
         if (!(body[1] & 1)) this.got++;
       } else if (op === 9 && !this.deaf) this.raw(10, body);
       else if (op === 10) this.pong = body;
-      else if (op === 8) this.closeCode = n >= 2 ? body.readUInt16BE(0) : 0;
+      else if (op === 8) {
+        this.closeCode = n >= 2 ? body.readUInt16BE(0) : 0;
+        this.hangUp();
+      }
       this.wake();
     }
   }
@@ -123,6 +145,7 @@ class Game {
     if (m.t === 'lobby') this.lobby = m;
     if (m.t === 'out') this.lobby = null;
     if (m.t === 'party') this.party = m.people;
+    if (m.t === 'bye') this.hangUp();
     if (m.t === 'friend') this.friends.set(m.id, m);
     if (m.t === 'unfriend') this.friends.delete(m.id);
     if (m.t === 'start') {
@@ -136,7 +159,7 @@ class Game {
   }
   /** Waits until f() gives something. */
   until(f, what, ms = 2500) {
-    ms *= PATIENCE;
+    ms = ms * PATIENCE + FAR;
     return new Promise((good, bad) => {
       let timer;
       const look = () => {
@@ -200,6 +223,20 @@ class Game {
     const c = Math.random();
     this.say('ping', { c });
     await this.want('pong', (m) => m.c === c);
+  }
+  /** Goodbye, the way the game says it: a close frame, then the end, and nobody waits long for an answer. */
+  hangUp() {
+    if (this.hung || this.closed) return;
+    this.hung = true;
+    this.raw(8, Buffer.from([3, 232]));
+    this.socket.end();
+    setTimeout(() => this.socket.destroy(), 1500).unref();
+  }
+  /** The player closes the game. */
+  quit() {
+    if (this.closed || !this.socket) return;
+    this.say('bye');
+    this.hangUp();
   }
   /** The line breaks: no goodbye. */
   cut() {
@@ -359,7 +396,7 @@ const tests = {
     const [a, b] = await games('ANNA', 'BEN');
     await befriend(a, b);
     same([a.friends.get(b.id).name, a.friends.get(b.id).code, a.friends.get(b.id).doing], ['BEN', b.code, 1], 'what Anna sees');
-    b.say('host', { rules: { ...PRIVATE, open: true } });
+    b.say('host', { rules: { ...PRIVATE, mode: 12, open: true } }); /* a mode the game doesn't have, so that nobody real lands here */
     const L = await b.state(() => true);
     await a.until(() => a.friends.get(b.id).doing === 2 && a.friends.get(b.id).join && a.friends.get(b.id).lobby === L.code, 'Ben is in a lobby and can be joined');
     b.say('rules', { rules: { open: false }, echo: 5 });
@@ -466,6 +503,7 @@ const tests = {
     const b2 = await game('CALM', { secret: b.secret, blocked: [a.id], friends: [a.id] });
     await b2.quiet('friend');
     b2.say('unblock', { id: a.id });
+    await b2.sync();
     a.say('befriend', { tail: b.tail });
     await b2.want('ask', (m) => m.from.id === a.id);
   },
@@ -646,10 +684,12 @@ const tests = {
     const d = await game('QUICK D');
     d.say('quick', { mode, rules: {} });
     check((await d.state(() => true)).code !== L.code, 'no room, so a new one');
+    for (const g of [a, b, c, d]) g.say('bye');
+    if (!here) return; /* 'anything goes' could end in a real lobby */
     const e = await game('ANY');
     e.say('quick', { mode: -1, rules: { mode: 15 } });
     await e.state((x) => x.rules.open);
-    for (const g of [a, b, c, d, e]) g.say('bye');
+    e.say('bye');
   },
   async 'relay: order, addresses, senders'() {
     const all = await gather(['R ZERO', 'R ONE', 'R TWO', 'R THREE']);
@@ -761,6 +801,32 @@ const tests = {
     c.say('end');
     await b2.state((x) => !x.playing);
   },
+  async 'somebody goes silent, whoever answers the pings'() {
+    if (h.kind !== 'server') return; /* the hub inside the game has no front door before it */
+    const all = await gather(['HEARS', 'SILENT', 'HEARS TOO']);
+    const [a, b, c] = all;
+    await play(all);
+    await sleep(1000);
+    b.mute = true; /* its cable is out, but the front door goes on answering pings */
+    await a.state((x) => x.seats[1].gone, 'noticed', 11000);
+    await b.want('bye', (m) => m.why === 'silent'); /* whoever was only stuck should know, and come back */
+    check(!a.lobby.seats[0].gone && !a.lobby.seats[2].gone, 'and only that one');
+    const b2 = await b.again(b.was());
+    await b2.want('resume');
+    await c.state((x) => !x.seats[1].gone, 'back');
+  },
+  async 'how far away somebody is'() {
+    if (h.kind !== 'server') return;
+    const [a, b] = await gather(['NEAR', 'FAR']);
+    b.say('ping', { c: 1, ms: 87.4 });
+    await a.want('pings', (m) => m.pings[1] === 87, 4500);
+    b.say('ping', { c: 1, ms: 123456 });
+    await a.want('pings', (m) => m.pings[1] === 999, 4500);
+    b.say('ping', { c: 1, ms: 'fast' });
+    b.say('ping', { c: 1, ms: -5 });
+    await b.sync();
+    await a.want('pings', (m) => m.pings[1] === 999, 4500);
+  },
   async 'the host drops in the lobby'() {
     const all = await gather(['H GONE', 'H NEXT']);
     const [a, b] = all;
@@ -866,10 +932,11 @@ const tests = {
     ];
     await Promise.all(
       bad.map(async ([what, f, code]) => {
+        if (FAR && what.includes('ping')) return; /* those never get past the front door */
         const g = await game('BROKEN');
         f(g);
         await g.until(() => g.closed, 'closed after: ' + what);
-        same(g.closeCode, code, 'close code after: ' + what);
+        if (!FAR) same(g.closeCode, code, 'close code after: ' + what);
       })
     );
     const g = await game('PIECES');
@@ -886,12 +953,12 @@ const tests = {
     g.socket.write = (b) => whole.push(b);
     g.say('rooms');
     g.socket.write = write;
-    g.deaf = true; /* an answer to a ping would land in the middle */
+    g.deaf = g.mute = true; /* an answer to a ping would land in the middle */
     for (const byte of Buffer.concat(whole)) {
       g.socket.write(Buffer.from([byte]));
       await sleep(1);
     }
-    g.deaf = false;
+    g.deaf = g.mute = false;
     await g.want('rooms');
     /* somebody who isn't a game at all */
     for (const noise of ['GET / HTTP/1.1\r\n\r\n', 'hello?\r\n\r\n', '\x16\x03\x01\x02\x00', 'GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n', 'GET /' + 'x'.repeat(20000), 'GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: short\r\n\r\n']) {
@@ -996,6 +1063,7 @@ const tests = {
   async 'nonsense in every message'() {
     const words = ['ping', 'dress', 'host', 'quick', 'join', 'leave', 'rules', 'ready', 'team', 'go', 'stopgo', 'kick', 'crown', 'say', 'rooms', 'befriend', 'unasked', 'answer', 'unfriend', 'block', 'unblock', 'invite', 'leaveparty', 'end', 'vote', 'ballot', 'hello', 'nothing', '__proto__', 'constructor', 'toString'];
     const fields = ['c', 'name', 'look', 'pack', 'level', 'show', 'busy', 'rules', 'mode', 'code', 'friend', 'echo', 'on', 'team', 'id', 'text', 'tail', 'kind', 'yes', 'was', 'pick', 'again', 'map', 'won', '__proto__'];
+    const said = here ? words : words.filter((w) => w !== 'host' && w !== 'quick'); /* with junk in them these two mean: any lobby will do */
     const junk = [null, true, -1, 1e308, -0.5, '', 'x', '<b>', [], {}, [[]], { a: { b: { c: 1 } } }, 'a'.repeat(5000), [null], '\u0000', 9007199254740993, '\ud800'];
     const rnd = (a) => a[crypto.randomInt(a.length)];
     await Promise.all(
@@ -1006,7 +1074,7 @@ const tests = {
           const m = {};
           for (let j = crypto.randomInt(6); j >= 0; j--) m[rnd(fields)] = rnd(junk);
           if (i % 3 === 0) m.rules = Object.fromEntries(['mode', 'map', 'level', 'clock', 'style', 'seats', 'fill', 'open', 'vote'].map((f) => [f, rnd(junk)]));
-          g.say(rnd(words), m);
+          g.say(rnd(said), m);
           if (i % 10 === 0) await sleep(12);
         }
         g.cut();
@@ -1104,9 +1172,13 @@ const wait = async () => {
   throw new Error('nobody answers at ' + url.href);
 };
 const h = await wait();
+if (!here && h.people && !process.env.FORCE) {
+  console.log(`${h.people === 1 ? 'Somebody is' : h.people + ' people are'} on that server right now. This test sends in about a hundred pretend players, so try again when nobody is there. (FORCE=1 does it anyway.)`);
+  process.exit(2);
+}
 HOLD = h.hold;
 console.log(`testing ${url.href}  (${h.kind} hub, a lost seat waits ${HOLD} s)`);
-const slow = new Set(['broken line: too long, seat given up', 'referee leaves, referee drops', 'the host drops in the lobby', 'somebody who never reads']);
+const slow = new Set(['broken line: too long, seat given up', 'referee leaves, referee drops', 'the host drops in the lobby', 'somebody who never reads', 'somebody goes silent, whoever answers the pings', 'how far away somebody is']);
 let good = 0;
 const failed = [];
 const run = async (name) => {
@@ -1121,13 +1193,14 @@ const run = async (name) => {
   }
 };
 const names = Object.keys(tests).filter((n) => !only.length || only.some((o) => n.toLowerCase().includes(o)));
+if (FAR) for (const n of names) if (/\.cut\(\)/.test(String(tests[n]))) slow.add(n); /* they mostly wait, so they wait together */
 const side = Promise.all(names.filter((n) => slow.has(n)).map(run));
 for (const n of names) if (!slow.has(n) && n !== 'sixty at once') await run(n);
 await side;
-for (const g of everybody) if (g.socket) g.socket.destroy();
-await sleep(300);
+for (const g of everybody) g.quit();
+await sleep(300 + FAR / 4);
 if (names.includes('sixty at once')) await run('sixty at once');
-for (const g of everybody) if (g.socket) g.socket.destroy();
+for (const g of everybody) g.quit();
 /* and in the end nobody is left behind */
 let left;
 for (let i = 0; i < (HOLD + 9) * 2; i++) {
@@ -1135,6 +1208,10 @@ for (let i = 0; i < (HOLD + 9) * 2; i++) {
   if (left.people <= h.people && left.lobbies <= h.lobbies) break;
   await sleep(500);
 }
-if (left.people > h.people || left.lobbies > h.lobbies) failed.push(`people left behind: ${left.people}, lobbies: ${left.lobbies}`);
+if (left.people > h.people || left.lobbies > h.lobbies) {
+  const what = `people left behind: ${left.people}, lobbies: ${left.lobbies}`;
+  if (here) failed.push(what);
+  else console.log(`note: ${what}. Or somebody real has come in meanwhile.`);
+}
 console.log(failed.length ? `${good} good, ${failed.length} FAILED: ${failed.join(', ')}` : `all ${good} good`);
 process.exit(failed.length ? 1 : 0);

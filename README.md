@@ -12,13 +12,20 @@ You need a free account at render.com and one at a place for code, like github.c
 1. Make a new, empty repository on GitHub. Put these files in it: `server.js`, `package.json`, `render.yaml`. (Do this on the GitHub page with "Add file", "Upload files".)
 2. On Render press **New**, then **Blueprint**, and pick that repository. Render reads `render.yaml` and fills in everything. Press **Apply**.
    If you would rather do it by hand: **New**, **Web Service**, pick the repository, Start Command `node server.js`, plan **Free**, and add the environment variable `HOST` with the value `0.0.0.0`.
-3. After a minute Render shows an address like `https://offcut-hub.onrender.com`. Open it. The page says that the server is up.
-4. Tell the game: the same address with `wss://` in front instead of `https://`, so `wss://offcut-hub.onrender.com`. There are three places, use one of them:
+3. After a minute Render shows an address, for example `https://YOUR-NAME.onrender.com`. Open it. The page says that the server is up.
+4. Tell the game: the same address with `wss://` in front instead of `https://`, so `wss://YOUR-NAME.onrender.com`. There are three places, use one of them:
    - for everybody: the constant `DefaultServer` in `Online/OnlineLine.cs`, before the game is built,
    - next to the game: a text file `server.txt` with only that line in it,
    - in the game: OPTIONS, ONLINE, SERVER ADDRESS.
 
-Good to know: a free Render server goes to sleep after 15 minutes without visitors and needs about a minute to wake up. The game doesn't wait for it. You play on your own PC meanwhile, and as soon as the server is awake your lobby moves over, with the same code.
+Good to know: a free Render server goes to sleep after 15 minutes without visitors. Render says that waking up takes about a minute; this small one needed 13 seconds when it was measured. The game doesn't wait for it. You play on your own PC meanwhile, and as soon as the server is awake your lobby moves over, with the same code, even in the middle of a match against rivals.
+
+What the free plan includes (December 2026): 750 hours and 5 GB of traffic a month. A match with three people uses 10 to 15 kB a second in total, so that is many evenings. As long as there is no payment method on your Render account nothing can be charged: when something is used up, the server simply pauses until the next month, and the game goes on finding friends on the same network.
+
+## Change it, pause it, delete it
+
+- **Change it:** put a new file into the GitHub repository. Render notices and restarts the server with it. Whoever is playing at that moment is connected again by itself.
+- **Pause or delete it:** in the Render dashboard open the server, then **Settings**. At the very bottom are **Suspend Web Service** and **Delete Web Service**. Without the server the game still finds friends on the same network.
 
 ## Try it on your own PC
 
@@ -30,7 +37,7 @@ It says where it listens. Only this PC can reach it. Then type in a second termi
 
     node test.mjs ws://127.0.0.1:8080
 
-and it checks itself: 32 tests, about two minutes. (`HOLD=4` makes the server let go of lost people sooner, then it takes one minute.)
+and it checks itself: 34 tests, about two minutes. (`HOLD=4` makes the server let go of lost people sooner, then it takes one minute.) With `node test.mjs wss://your-address` it tests a server on the internet, from the outside, like a player. It sends in about a hundred pretend players for that, so it only starts when nobody is on that server.
 
 ## Settings (environment variables)
 
@@ -47,6 +54,6 @@ and it checks itself: 32 tests, about two minutes. (`HOLD=4` makes the server le
 
 ## What it knows about people
 
-Only what is needed while somebody is connected, and only in memory: name, look, level, who their friends are. A player is recognised by a secret their own game made up. The server never shows, stores or logs it. When it stops, everything is gone.
+Only what is needed while somebody is connected, and only in memory: name, look, level, equipment, who their friends are, whom they have asked or blocked, and the network address (only to count connections). A player is recognised by a secret their own game made up; the server never shows it to anybody. It writes none of this to disk or into its log. When it stops, everything is gone. What the web host itself writes down is up to the web host.
 
 How the messages work is written in `PROTOCOL.md`.
